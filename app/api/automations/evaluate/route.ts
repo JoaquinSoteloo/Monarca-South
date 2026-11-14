@@ -6,6 +6,7 @@ import { withEngineLock } from "@/lib/automations/lock"
 import { checkModoAusente } from "@/lib/modo-ausente/engine"
 import { avisarClima } from "@/lib/clima-alertas-aviso"
 import { proponerNubi } from "@/lib/nubi-aviso"
+import { avisarPuentes } from "@/lib/bridge/latido"
 
 // Dispara una corrida del motor de automatizaciones. Pensado para ser
 // invocado por un pinger EXTERNO (ej. cron-job.org) cada 1 minuto — Vercel
@@ -73,7 +74,12 @@ export async function POST(request: Request) {
         console.error("[automations/evaluate] Error en las propuestas de Nubi:", err)
         return null
       })
-      return { evaluacion, modoAusente, clima, nubi }
+      // Puente de la sede: push si lleva 10 minutos sin conectarse, y cuando vuelve (script 098).
+      const puentes = await avisarPuentes(supabase).catch((err) => {
+        console.error("[automations/evaluate] Error revisando el puente:", err)
+        return null
+      })
+      return { evaluacion, modoAusente, clima, nubi, puentes }
     })
     if (!resultado.ejecuto) {
       return NextResponse.json({ skipped: true, motivo: "Ya había una evaluación en curso" })
@@ -84,6 +90,7 @@ export async function POST(request: Request) {
       modoAusente: resultado.resultado.modoAusente,
       avisosClima: resultado.resultado.clima,
       propuestasNubi: resultado.resultado.nubi,
+      avisosPuente: resultado.resultado.puentes,
     })
   } catch (error) {
     console.error("[automations/evaluate] Error evaluando automatizaciones:", error)

@@ -1,6 +1,6 @@
 -- Estado del puente de la sede (pedido de Joaquín, 13/11/2026).
 --
--- NO SE EJECUTÓ TODAVÍA. Correr antes de publicar la app que lo usa.
+-- EJECUTADO en producción el 27/11/2026, antes de publicar la app que lo usa.
 --
 -- Cada vez que la notebook de la sede (bridge/puente.py) pregunta por órdenes
 -- (cada 15 s) queda anotado acá cuándo se conectó y con qué versión. La app lo

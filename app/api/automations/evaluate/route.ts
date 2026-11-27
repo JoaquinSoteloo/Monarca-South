@@ -5,6 +5,8 @@ import { avisarOrdenesSinCumplir } from "@/lib/automations/aviso-fallas"
 import { withEngineLock } from "@/lib/automations/lock"
 import { checkModoAusente } from "@/lib/modo-ausente/engine"
 import { avisarClima } from "@/lib/clima-alertas-aviso"
+import { avisarLuces } from "@/lib/guardian-luces-aviso"
+import { enviarResumenSemanal } from "@/lib/resumen-semanal-aviso"
 import { proponerNubi } from "@/lib/nubi-aviso"
 import { avisarPuentes } from "@/lib/bridge/latido"
 
@@ -32,9 +34,9 @@ import { avisarPuentes } from "@/lib/bridge/latido"
 // anon/cookies de lib/supabase/server.ts, porque ahí sí hay una sesión real).
 //
 // maxDuration: si Pulse está lento, una corrida puntual puede tardar más de
-// los 10s por defecto de una función serverless. 30s da margen sin acercarse
-// al techo del plan (Hobby permite configurar hasta 60s).
-export const maxDuration = 30
+// los 10s por defecto de una función serverless. Desde que Nubi piensa con IA
+// (14/11/2026) se usa el techo del plan Hobby, 60s.
+export const maxDuration = 60
 
 export async function POST(request: Request) {
   const secret = process.env.AUTOMATIONS_CRON_SECRET
@@ -68,10 +70,20 @@ export async function POST(request: Request) {
         console.error("[automations/evaluate] Error revisando el clima:", err)
         return null
       })
+      // Guardián de luces: prendidas de noche o que no prendieron (script 099).
+      const luces = await avisarLuces(supabase).catch((err) => {
+        console.error("[automations/evaluate] Error revisando las luces:", err)
+        return null
+      })
       // Nubi propone ajustes del aire para las salas con alerta de temperatura
       // (script 096). Solo propone: una persona aprueba antes de mandar.
       const nubi = await proponerNubi(supabase).catch((err) => {
         console.error("[automations/evaluate] Error en las propuestas de Nubi:", err)
+        return null
+      })
+      // Resumen semanal de Nubi: lunes desde las 09:00, una vez por semana (script 100).
+      const resumen = await enviarResumenSemanal(supabase).catch((err) => {
+        console.error("[automations/evaluate] Error en el resumen semanal:", err)
         return null
       })
       // Puente de la sede: push si lleva 10 minutos sin conectarse, y cuando vuelve (script 098).
@@ -79,7 +91,7 @@ export async function POST(request: Request) {
         console.error("[automations/evaluate] Error revisando el puente:", err)
         return null
       })
-      return { evaluacion, modoAusente, clima, nubi, puentes }
+      return { evaluacion, modoAusente, clima, luces, nubi, resumen, puentes }
     })
     if (!resultado.ejecuto) {
       return NextResponse.json({ skipped: true, motivo: "Ya había una evaluación en curso" })
@@ -89,6 +101,8 @@ export async function POST(request: Request) {
       ...resultado.resultado.evaluacion,
       modoAusente: resultado.resultado.modoAusente,
       avisosClima: resultado.resultado.clima,
+      avisosLuces: resultado.resultado.luces,
+      resumenSemanal: resultado.resultado.resumen,
       propuestasNubi: resultado.resultado.nubi,
       avisosPuente: resultado.resultado.puentes,
     })

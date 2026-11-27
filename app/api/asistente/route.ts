@@ -2,58 +2,25 @@ import { NextResponse } from "next/server"
 import { createClient } from "@/lib/supabase/server"
 import { getServerSession } from "@/lib/auth/session"
 import { tienePermiso } from "@/lib/permisos"
-import { HERRAMIENTAS, historialParaApi, promptSistema, textoDeRespuesta, type MensajeGuardado } from "@/lib/asistente"
-import { etapaRiegoDe, momentoCiclo, sumarDias, type CicloSala } from "@/lib/ciclo"
+import { historialParaApi, promptSistema, textoDeRespuesta, type MensajeGuardado } from "@/lib/asistente"
+import { HERRAMIENTAS, ejecutarHerramienta } from "@/lib/asistente-herramientas"
+import { registrarUso, tokensDe } from "@/lib/ia-uso"
 
 // Asistente de cultivo (pantalla Sede). Responde desde el servidor con la clave
 // de Vercel (nunca va al navegador):
 //   - OPENAI_API_KEY (lo que cargó Joaquín, 03/11/2026) → OpenAI, modelo OPENAI_MODEL.
 //   - Si no está, ANTHROPIC_API_KEY → Anthropic, modelo ANTHROPIC_MODEL.
 // Cada persona tiene su conversación en public.asistente_mensajes (script 088).
+// Cada vuelta al modelo queda en ia_uso (script 103). El system y las
+// herramientas van primero y no cambian: el proveedor los cobra del caché.
 
 const MODELO_OPENAI = process.env.OPENAI_MODEL || "gpt-5.4-mini"
 const MODELO_ANTHROPIC = process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5"
-const MAX_VUELTAS_HERRAMIENTAS = 4
+const MAX_VUELTAS_HERRAMIENTAS = 5
 
-type Supabase = Awaited<ReturnType<typeof createClient>>
 type Bloque = { type: string; text?: string; id?: string; name?: string; input?: Record<string, unknown> }
 
 const hoyAR = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" })
-
-async function ejecutar(supabase: Supabase, nombre: string, input: Record<string, unknown>): Promise<unknown> {
-  if (nombre === "estado_salas") {
-    const [{ data: salas }, { data: ciclos }] = await Promise.all([
-      supabase.from("salas_cultivo").select("id, nombre").eq("activo", true),
-      supabase.from("ciclos_sala").select("*").eq("estado", "abierto"),
-    ])
-    const hoy = hoyAR()
-    return ((ciclos ?? []) as CicloSala[]).map((c) => {
-      const m = momentoCiclo(c, hoy)
-      const er = etapaRiegoDe(m)
-      return {
-        sala: salas?.find((s) => s.id === c.sala_id)?.nombre ?? `Sala ${c.sala_id}`,
-        entro: c.fecha_inicio,
-        dias_vege: c.dias_vege,
-        dias_flora: c.dias_flora,
-        etapa_hoy: m.fase,
-        semana: er?.semana ?? null,
-        pasa_a_flora: sumarDias(c.fecha_inicio, c.dias_vege),
-        corte_estimado: sumarDias(c.fecha_inicio, c.dias_vege + c.dias_flora),
-        notas: c.notas,
-      }
-    })
-  }
-  if (nombre === "riegos_recientes") {
-    const { data: salas } = await supabase.from("salas_cultivo").select("id, nombre")
-    let q = supabase.from("registros_riego").select("*").order("fecha", { ascending: false }).limit(15)
-    const sala = typeof input.sala === "string" ? input.sala.trim().toLowerCase() : ""
-    const id = sala ? salas?.find((s) => s.nombre.toLowerCase() === sala)?.id : undefined
-    if (id) q = q.eq("sala_id", id)
-    const { data } = await q
-    return (data ?? []).map((r) => ({ ...r, sala: salas?.find((s) => s.id === r.sala_id)?.nombre ?? r.sala_id }))
-  }
-  return { error: "Herramienta desconocida" }
-}
 
 export async function GET() {
   const session = await getServerSession()
@@ -107,13 +74,12 @@ export async function POST(request: Request) {
     : historialParaApi(((previos ?? []) as MensajeGuardado[]).reverse())
 
   const sistema = promptSistema(session.nombre, hoyAR())
-  const ejecutarHerramienta = (nombre: string, input: Record<string, unknown>) =>
-    ejecutar(supabase, nombre, input).catch(() => ({ error: "No se pudo leer" }))
+  const ejecutar = (nombre: string, input: Record<string, unknown>) => ejecutarHerramienta(supabase, nombre, input)
   let respuesta = ""
   try {
     const r = claveOpenAI
-      ? await responderOpenAI(claveOpenAI, sistema, historial, ejecutarHerramienta)
-      : await responderAnthropic(claveAnthropic as string, sistema, historial, ejecutarHerramienta)
+      ? await responderOpenAI(claveOpenAI, sistema, historial, ejecutar)
+      : await responderAnthropic(claveAnthropic as string, sistema, historial, ejecutar)
     if ("error" in r) return NextResponse.json({ error: r.error }, { status: 502 })
     respuesta = r.texto
   } catch (e) {
@@ -145,6 +111,7 @@ async function responderOpenAI(clave: string, sistema: string, historial: Histor
     function: { name: h.name, description: h.description, parameters: h.input_schema },
   }))
   for (let vuelta = 0; vuelta <= MAX_VUELTAS_HERRAMIENTAS; vuelta++) {
+    const inicio = Date.now()
     const r = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${clave}` },
@@ -152,13 +119,21 @@ async function responderOpenAI(clave: string, sistema: string, historial: Histor
         model: MODELO_OPENAI,
         messages: mensajes,
         max_completion_tokens: 1500,
+        prompt_cache_key: "monarca-asistente",
         ...(vuelta < MAX_VUELTAS_HERRAMIENTAS ? { tools } : {}),
       }),
     })
-    if (!r.ok) return errorApi("OpenAI", r)
+    if (!r.ok) {
+      await registrarUso({ funcion: "asistente", modelo: MODELO_OPENAI, tokensEntrada: null, tokensCache: null, tokensSalida: null, latenciaMs: Date.now() - inicio, ok: false })
+      return errorApi("OpenAI", r)
+    }
     const data = (await r.json()) as {
+      model?: string
+      usage?: unknown
       choices: { message: { content: string | null; tool_calls?: { id: string; function: { name: string; arguments: string } }[] } }[]
     }
+    const t = tokensDe(data.usage)
+    await registrarUso({ funcion: "asistente", modelo: data.model ?? MODELO_OPENAI, tokensEntrada: t.entrada, tokensCache: t.cache, tokensSalida: t.salida, latenciaMs: Date.now() - inicio, ok: true })
     const msg = data.choices?.[0]?.message
     if (!msg) return { texto: "" }
     if (!msg.tool_calls?.length) return { texto: (msg.content ?? "").trim() }
@@ -180,13 +155,25 @@ async function responderOpenAI(clave: string, sistema: string, historial: Histor
 async function responderAnthropic(clave: string, sistema: string, historial: Historial, ejecutar: Ejecutor): Promise<Resultado> {
   const mensajes: { role: "user" | "assistant"; content: string | Bloque[] | Record<string, unknown>[] }[] = [...historial]
   for (let vuelta = 0; vuelta <= MAX_VUELTAS_HERRAMIENTAS; vuelta++) {
+    const inicio = Date.now()
     const r = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "content-type": "application/json", "x-api-key": clave, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: MODELO_ANTHROPIC, max_tokens: 1500, system: sistema, tools: HERRAMIENTAS, messages: mensajes }),
+      body: JSON.stringify({
+        model: MODELO_ANTHROPIC,
+        max_tokens: 1500,
+        system: [{ type: "text", text: sistema, cache_control: { type: "ephemeral" } }],
+        tools: HERRAMIENTAS,
+        messages: mensajes,
+      }),
     })
-    if (!r.ok) return errorApi("Anthropic", r)
-    const data = (await r.json()) as { content: Bloque[]; stop_reason: string }
+    if (!r.ok) {
+      await registrarUso({ funcion: "asistente", modelo: MODELO_ANTHROPIC, tokensEntrada: null, tokensCache: null, tokensSalida: null, latenciaMs: Date.now() - inicio, ok: false })
+      return errorApi("Anthropic", r)
+    }
+    const data = (await r.json()) as { model?: string; usage?: unknown; content: Bloque[]; stop_reason: string }
+    const t = tokensDe(data.usage)
+    await registrarUso({ funcion: "asistente", modelo: data.model ?? MODELO_ANTHROPIC, tokensEntrada: t.entrada, tokensCache: t.cache, tokensSalida: t.salida, latenciaMs: Date.now() - inicio, ok: true })
     if (data.stop_reason !== "tool_use" || vuelta === MAX_VUELTAS_HERRAMIENTAS) return { texto: textoDeRespuesta(data.content) }
     mensajes.push({ role: "assistant", content: data.content })
     const resultados = await Promise.all(

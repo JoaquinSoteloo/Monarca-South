@@ -2,7 +2,7 @@
 // web-push, para que se pueda importar desde el navegador). Ver latido.ts.
 export const MINUTOS_SIN_CONTACTO = 10
 /** Versión que manda el puente nuevo (header X-Bridge-Version). Sin header = versión vieja. */
-export const VERSION_PUENTE_ACTUAL = "2026-11-13"
+export const VERSION_PUENTE_ACTUAL = "2026-11-27"
 
 export function textoHace(minutos: number): string {
   if (minutos < 1) return "recién"

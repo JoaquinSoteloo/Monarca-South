@@ -42,7 +42,7 @@ ESTADO = os.path.join(AQUI, "estado.json")  # si el puente dejó cada aire prend
 ESPERA_ENCENDIDO_S = 3  # lo que tarda el aire en arrancar antes de aceptar la temperatura
 CONFIG = os.path.join(AQUI, "puente.env")
 INTERVALO_S = 15
-VERSION = "2026-11-13"  # la app la muestra en Control manual; sin esto figura "versión vieja"
+VERSION = "2026-11-27"  # la app la muestra en Control manual; sin esto figura "versión vieja"
 
 logging.basicConfig(
     level=logging.INFO,

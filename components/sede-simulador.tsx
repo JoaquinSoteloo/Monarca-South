@@ -31,8 +31,28 @@ interface Props {
   modo?: "sistema" | "original"
 }
 
+/**
+ * El pincho de las testigo que manda el simulador ({ t1: [humedad, EC], t2,
+ * hum_despues }) en las columnas del script 101. Si no vino, no se manda nada
+ * y el riego se guarda igual.
+ */
+function pinchoDelSimulador(v: unknown): Record<string, number | null> {
+  if (!v || typeof v !== "object") return {}
+  const p = v as { t1?: unknown[]; t2?: unknown[]; hum_despues?: unknown }
+  const t1 = Array.isArray(p.t1) ? p.t1 : []
+  const t2 = Array.isArray(p.t2) ? p.t2 : []
+  const fila = {
+    pincho_t1_humedad: numeroOnull(t1[0]),
+    pincho_t1_ec: numeroOnull(t1[1]),
+    pincho_t2_humedad: numeroOnull(t2[0]),
+    pincho_t2_ec: numeroOnull(t2[1]),
+    pincho_humedad_despues: numeroOnull(p.hum_despues),
+  }
+  return Object.values(fila).some((x) => x !== null) ? fila : {}
+}
+
 /** Pantallas a las que el simulador puede mandar a quien lo usa. */
-const RUTAS_PERMITIDAS = ["/equipo", "/chat", "/riego", "/ciclos", "/monitoreo", "/procesos", "/sede/oficina"]
+const RUTAS_PERMITIDAS = ["/equipo", "/chat", "/riego", "/fenotipado", "/ciclos", "/monitoreo", "/procesos", "/sede/oficina"]
 
 interface Pedido {
   tipo: string
@@ -153,6 +173,7 @@ export function SedeSimulador({ yo, perfiles, salas, ciclos, modo = "original" }
             ph_runoff: numeroOnull(r.ph_runoff),
             drenaje_pct: numeroOnull(r.drenaje_pct) === null ? null : Math.round(numeroOnull(r.drenaje_pct) as number),
             notas: String(r.notas ?? "") || null,
+            ...pinchoDelSimulador(r.pincho),
           })
           if (error) throw new Error("No se pudo guardar el riego: " + error.message)
           return { sala: sala.nombre }
@@ -165,14 +186,22 @@ export function SedeSimulador({ yo, perfiles, salas, ciclos, modo = "original" }
           const medianoche = new Date(`${hoy}T00:00:00-03:00`).toISOString()
           const hace2horas = new Date(Date.now() - 2 * 3600_000).toISOString()
           const desde = medianoche < hace2horas ? medianoche : hace2horas
+          // Lecturas sala por sala: la base devuelve como mucho 1000 filas por
+          // consulta y el día entero de todas las salas pasa ese límite (el
+          // mínimo y máximo "del día" quedaban solo con las últimas horas).
+          const lecturasPorSala = Promise.all(
+            salas.map((s) =>
+              supabase
+                .from("lecturas_ambientales")
+                .select("sala_id, temperatura_c, humedad_rh, vpd, luz_lux, leido_en")
+                .eq("sala_id", s.id)
+                .gte("leido_en", desde)
+                .order("leido_en", { ascending: false })
+                .limit(1000),
+            ),
+          ).then((rs) => ({ data: rs.flatMap((r) => r.data ?? []) }))
           const [lecturas, tareas, riegos, alertas] = await Promise.all([
-            supabase
-              .from("lecturas_ambientales")
-              .select("sala_id, temperatura_c, humedad_rh, vpd, luz_lux, leido_en")
-              .gte("leido_en", desde)
-              .not("sala_id", "is", null)
-              .order("leido_en", { ascending: false })
-              .limit(4000),
+            lecturasPorSala,
             supabase.from("tareas").select("id, responsable_id, titulo, estado, nota, orden, proceso_paso_id").eq("fecha", hoy),
             supabase
               .from("registros_riego")
@@ -212,6 +241,8 @@ export function SedeSimulador({ yo, perfiles, salas, ciclos, modo = "original" }
               return {
                 nombre: s.nombre,
                 ciclo: c ? { inicio: c.fecha_inicio, vege: c.dias_vege, flora: c.dias_flora, m2: c.m2 } : null,
+                // Horario de luces de la base (script 099), el mismo que vigila el guardián.
+                luz_prende: s.luz_prende ?? null,
                 lectura: l
                   ? { t: l.temperatura_c, h: l.humedad_rh, vpd: l.vpd, lux: l.luz_lux ?? null, hora: horaDe(l.leido_en) }
                   : null,

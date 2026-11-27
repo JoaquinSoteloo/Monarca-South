@@ -256,6 +256,9 @@ export interface SalaCultivo {
   nombre: string
   descripcion: string | null
   activo: boolean
+  /** Horario de luces (script 099): "HH:MM:SS". Lo vigila el guardián de luces. */
+  luz_prende?: string | null
+  luz_apaga?: string | null
   created_at: string
   updated_at: string
   camas?: CamaCultivo[]
@@ -293,6 +296,15 @@ export interface RegistroRiego {
   ec_runoff: number | null
   ph_runoff: number | null
   drenaje_pct: number | null
+  /** Pincho de EC en las testigo (script 101; antes del 16/11 queda vacío). */
+  pincho_t1_humedad?: number | null
+  pincho_t1_ec?: number | null
+  pincho_t2_humedad?: number | null
+  pincho_t2_ec?: number | null
+  pincho_humedad_despues?: number | null
+  /** Productos de la mezcla y litros del tanque (script 105). */
+  productos?: unknown
+  litros_mezcla?: number | null
   notas: string | null
   created_at: string
 }

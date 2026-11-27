@@ -5,13 +5,14 @@ import { NubiPensamientos, type PensamientoNubi } from "@/components/nubi-pensam
 import { ConsumoIA, type ConsumoDia } from "@/components/consumo-ia"
 import { ResumenSemanal, type ResumenGuardado } from "@/components/resumen-semanal"
 import { getServerSession } from "@/lib/auth/session"
+import { EstadoPuente } from "@/components/estado-puente"
 import { ROL_COMISION } from "@/lib/permisos"
 import type { DispositivoControlable } from "@/lib/types"
 
 export default async function ControlManualPage() {
   const supabase = await createClient()
 
-  const [{ data }, { data: propuestas }, { data: resumenes }, { data: decisiones }] = await Promise.all([
+  const [{ data }, { data: propuestas }, { data: resumenes }, { data: decisiones }, { data: puentes }] = await Promise.all([
     supabase
       .from("dispositivos_controlables")
       .select("*, sala:salas_cultivo(id, nombre)")
@@ -33,6 +34,8 @@ export default async function ControlManualPage() {
       .neq("fuente", "eval")
       .order("creada_en", { ascending: false })
       .limit(10),
+    // Estado del puente de la sede (script 098).
+    supabase.from("puentes").select("id, ultimo_contacto, version").order("ultimo_contacto", { ascending: false }),
   ])
   const pensamientos: PensamientoNubi[] = ((decisiones ?? []) as any[]).map((d) => ({
     id: d.id,
@@ -70,6 +73,7 @@ export default async function ControlManualPage() {
 
   return (
           <main className="container mx-auto px-4 py-8">
+        <EstadoPuente puentes={puentes ?? []} ahora={ahora} />
         <ResumenSemanal ultimo={((resumenes ?? [])[0] as ResumenGuardado | undefined) ?? null} puedeGenerar={session?.rol === ROL_COMISION} />
         <NubiPropuestas pendientes={pendientes} recientes={recientes} />
         <NubiPensamientos pensamientos={pensamientos} puedeEvaluar={session?.rol === ROL_COMISION} />
